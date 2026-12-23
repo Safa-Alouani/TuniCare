@@ -35,7 +35,7 @@ public class AppointmentEventListener {
         }
 
         try {
-            evaluationService.registerEligibility(event.getAppointmentId(), event.getPatientId(), event.getProviderId());
+            evaluationService.registerEligibility(event);
             logger.info("Eligibilite enregistree avec succes pour appointmentId={}, patientId={}",
                     event.getAppointmentId(), event.getPatientId());
         } catch (Exception e) {

@@ -25,6 +25,10 @@ public class HealthcareApiGatewayApplication {
 						.path("/user-service/**")
 						.uri("lb://USER-SERVICE"))
 
+				.route("evaluation-service", r -> r
+						.path("/api/evaluations/**")
+						.uri("lb://EVALUATION-SERVICE"))
+
 				.build();
 	}
 }

@@ -11,7 +11,9 @@ import com.tunicare.evaluation_service.model.Evaluation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Repository;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,23 +22,26 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Repository
 public class EvaluationRepository {
 
     private static final Logger logger = LoggerFactory.getLogger(EvaluationRepository.class);
     private static final String COLLECTION_NAME = "evaluations";
+    private static final long FIRESTORE_TIMEOUT_SECONDS = 10;
 
     private final Firestore firestore;
 
-    // In-memory fallback si Firestore n'est pas initialise ou hors ligne
+    // In-memory fallback si Firestore n'est pas configure (aucun fichier de credentials)
     private final Map<String, Evaluation> inMemoryStore = new ConcurrentHashMap<>();
 
     @Autowired
     public EvaluationRepository(@Autowired(required = false) Firestore firestore) {
         this.firestore = firestore;
         if (this.firestore == null) {
-            logger.warn("Client Firestore non disponible. Mode memoire active.");
+            logger.warn("Client Firestore non disponible. Mode memoire active : les evaluations seront perdues a l'arret.");
         }
     }
 
@@ -46,16 +51,11 @@ public class EvaluationRepository {
         }
 
         if (firestore != null) {
-            try {
-                DocumentReference docRef = firestore.collection(COLLECTION_NAME).document(evaluation.getId());
-                ApiFuture<WriteResult> future = docRef.set(evaluation);
-                future.get();
-                logger.info("Evaluation enregistree dans Firestore avec ID : {}", evaluation.getId());
-                return evaluation;
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Echec d'enregistrement Firestore, fallback memoire : {}", e.getMessage());
-                Thread.currentThread().interrupt();
-            }
+            DocumentReference docRef = firestore.collection(COLLECTION_NAME).document(evaluation.getId());
+            ApiFuture<WriteResult> future = docRef.set(evaluation);
+            await(future);
+            logger.info("Evaluation enregistree dans Firestore avec ID : {}", evaluation.getId());
+            return evaluation;
         }
 
         inMemoryStore.put(evaluation.getId(), evaluation);
@@ -68,22 +68,17 @@ public class EvaluationRepository {
         }
 
         if (firestore != null) {
-            try {
-                DocumentReference docRef = firestore.collection(COLLECTION_NAME).document(id);
-                ApiFuture<DocumentSnapshot> future = docRef.get();
-                DocumentSnapshot document = future.get();
-                if (document.exists()) {
-                    Evaluation evaluation = document.toObject(Evaluation.class);
-                    if (evaluation != null) {
-                        evaluation.setId(document.getId());
-                        return Optional.of(evaluation);
-                    }
+            DocumentReference docRef = firestore.collection(COLLECTION_NAME).document(id);
+            ApiFuture<DocumentSnapshot> future = docRef.get();
+            DocumentSnapshot document = await(future);
+            if (document.exists()) {
+                Evaluation evaluation = document.toObject(Evaluation.class);
+                if (evaluation != null) {
+                    evaluation.setId(document.getId());
+                    return Optional.of(evaluation);
                 }
-                return Optional.empty();
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Erreur de recuperation Firestore pour ID {}: {}", id, e.getMessage());
-                Thread.currentThread().interrupt();
             }
+            return Optional.empty();
         }
 
         return Optional.ofNullable(inMemoryStore.get(id));
@@ -93,23 +88,18 @@ public class EvaluationRepository {
         List<Evaluation> results = new ArrayList<>();
 
         if (firestore != null) {
-            try {
-                ApiFuture<QuerySnapshot> future = firestore.collection(COLLECTION_NAME)
-                        .whereEqualTo("providerId", providerId)
-                        .get();
-                List<QueryDocumentSnapshot> documents = future.get().getDocuments();
-                for (QueryDocumentSnapshot document : documents) {
-                    Evaluation evaluation = document.toObject(Evaluation.class);
-                    if (evaluation != null) {
-                        evaluation.setId(document.getId());
-                        results.add(evaluation);
-                    }
+            ApiFuture<QuerySnapshot> future = firestore.collection(COLLECTION_NAME)
+                    .whereEqualTo("providerId", providerId)
+                    .get();
+            List<QueryDocumentSnapshot> documents = await(future).getDocuments();
+            for (QueryDocumentSnapshot document : documents) {
+                Evaluation evaluation = document.toObject(Evaluation.class);
+                if (evaluation != null) {
+                    evaluation.setId(document.getId());
+                    results.add(evaluation);
                 }
-                return results;
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Erreur requete Firestore par providerId : {}", e.getMessage());
-                Thread.currentThread().interrupt();
             }
+            return results;
         }
 
         for (Evaluation evaluation : inMemoryStore.values()) {
@@ -124,25 +114,39 @@ public class EvaluationRepository {
         List<Evaluation> results = new ArrayList<>();
 
         if (firestore != null) {
-            try {
-                ApiFuture<QuerySnapshot> future = firestore.collection(COLLECTION_NAME).get();
-                List<QueryDocumentSnapshot> documents = future.get().getDocuments();
-                for (QueryDocumentSnapshot document : documents) {
-                    Evaluation evaluation = document.toObject(Evaluation.class);
-                    if (evaluation != null) {
-                        evaluation.setId(document.getId());
-                        results.add(evaluation);
-                    }
+            ApiFuture<QuerySnapshot> future = firestore.collection(COLLECTION_NAME).get();
+            List<QueryDocumentSnapshot> documents = await(future).getDocuments();
+            for (QueryDocumentSnapshot document : documents) {
+                Evaluation evaluation = document.toObject(Evaluation.class);
+                if (evaluation != null) {
+                    evaluation.setId(document.getId());
+                    results.add(evaluation);
                 }
-                return results;
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Erreur requete Firestore findAll : {}", e.getMessage());
-                Thread.currentThread().interrupt();
             }
+            return results;
         }
 
         results.addAll(inMemoryStore.values());
         return results;
+    }
+
+    public List<Evaluation> findByPatientId(String patientId) {
+        if (firestore != null) {
+            List<Evaluation> results = new ArrayList<>();
+            ApiFuture<QuerySnapshot> future = firestore.collection(COLLECTION_NAME)
+                    .whereEqualTo("patientId", patientId)
+                    .get();
+            for (QueryDocumentSnapshot document : await(future).getDocuments()) {
+                Evaluation evaluation = document.toObject(Evaluation.class);
+                evaluation.setId(document.getId());
+                results.add(evaluation);
+            }
+            return results;
+        }
+
+        return inMemoryStore.values().stream()
+                .filter(e -> patientId.equals(e.getPatientId()))
+                .toList();
     }
 
     public Optional<Evaluation> findByAppointmentId(String appointmentId) {
@@ -151,25 +155,20 @@ public class EvaluationRepository {
         }
 
         if (firestore != null) {
-            try {
-                ApiFuture<QuerySnapshot> future = firestore.collection(COLLECTION_NAME)
-                        .whereEqualTo("appointmentId", appointmentId)
-                        .limit(1)
-                        .get();
-                List<QueryDocumentSnapshot> documents = future.get().getDocuments();
-                if (!documents.isEmpty()) {
-                    QueryDocumentSnapshot doc = documents.get(0);
-                    Evaluation evaluation = doc.toObject(Evaluation.class);
-                    if (evaluation != null) {
-                        evaluation.setId(doc.getId());
-                        return Optional.of(evaluation);
-                    }
+            ApiFuture<QuerySnapshot> future = firestore.collection(COLLECTION_NAME)
+                    .whereEqualTo("appointmentId", appointmentId)
+                    .limit(1)
+                    .get();
+            List<QueryDocumentSnapshot> documents = await(future).getDocuments();
+            if (!documents.isEmpty()) {
+                QueryDocumentSnapshot doc = documents.get(0);
+                Evaluation evaluation = doc.toObject(Evaluation.class);
+                if (evaluation != null) {
+                    evaluation.setId(doc.getId());
+                    return Optional.of(evaluation);
                 }
-                return Optional.empty();
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Erreur requete Firestore par appointmentId : {}", e.getMessage());
-                Thread.currentThread().interrupt();
             }
+            return Optional.empty();
         }
 
         return inMemoryStore.values().stream()
@@ -183,14 +182,9 @@ public class EvaluationRepository {
         }
 
         if (firestore != null) {
-            try {
-                DocumentReference docRef = firestore.collection(COLLECTION_NAME).document(id);
-                docRef.delete().get();
-                logger.info("Evaluation supprimee de Firestore avec ID : {}", id);
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Erreur suppression Firestore pour ID {}: {}", id, e.getMessage());
-                Thread.currentThread().interrupt();
-            }
+            DocumentReference docRef = firestore.collection(COLLECTION_NAME).document(id);
+            await(docRef.delete());
+            logger.info("Evaluation supprimee de Firestore avec ID : {}", id);
         }
 
         inMemoryStore.remove(id);
@@ -202,15 +196,30 @@ public class EvaluationRepository {
         }
 
         if (firestore != null) {
-            try {
-                DocumentSnapshot doc = firestore.collection(COLLECTION_NAME).document(id).get().get();
-                return doc.exists();
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Erreur verification existence Firestore pour ID {}: {}", id, e.getMessage());
-                Thread.currentThread().interrupt();
-            }
+            DocumentSnapshot doc = await(firestore.collection(COLLECTION_NAME).document(id).get());
+            return doc.exists();
         }
 
         return inMemoryStore.containsKey(id);
+    }
+
+    /**
+     * Attend la reponse de Firestore. Une panne donne une erreur 503 : ne jamais confirmer
+     * un enregistrement qui n'a pas eu lieu.
+     */
+    private <T> T await(ApiFuture<T> future) {
+        try {
+            return future.get(FIRESTORE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw unavailable(e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw unavailable(e);
+        }
+    }
+
+    private ResponseStatusException unavailable(Exception e) {
+        logger.error("Firestore indisponible : {}", e.toString());
+        return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Base de données Firestore indisponible.", e);
     }
 }

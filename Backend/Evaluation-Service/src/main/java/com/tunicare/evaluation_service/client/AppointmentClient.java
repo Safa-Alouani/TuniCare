@@ -7,7 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.Serializable;
@@ -15,7 +15,7 @@ import java.util.Optional;
 
 /**
  * Client REST pour interagir avec Appointment-Service (Fatma).
- * Appelle l'endpoint : GET http://localhost:PORT_APPOINTMENT/api/appointments/{id}
+ * Appelle l'endpoint : GET http://appointment-service/api/appointments/{id}
  */
 @Component
 public class AppointmentClient {
@@ -24,7 +24,7 @@ public class AppointmentClient {
 
     private final RestTemplate restTemplate;
 
-    @Value("${services.appointment.url:http://localhost:8081}")
+    @Value("${services.appointment.url}")
     private String appointmentServiceUrl;
 
     @Autowired
@@ -112,14 +112,10 @@ public class AppointmentClient {
         } catch (HttpClientErrorException.NotFound e) {
             logger.warn("Rendez-vous introuvable (404) pour l'id : {}", appointmentId);
             return Optional.empty();
-        } catch (ResourceAccessException e) {
-            logger.error("Impossible de contacter Appointment-Service sur {} (service non demarre ou mauvais port). Erreur : {}",
-                    url, e.getMessage());
-            throw new IllegalStateException("Appointment-Service inaccessible sur " + appointmentServiceUrl +
-                    ". Verifier le port et l'endpoint avec Fatma.", e);
-        } catch (Exception e) {
-            logger.error("Erreur lors de l'appel a Appointment-Service pour l'id {} : {}", appointmentId, e.getMessage());
-            throw new RuntimeException("Erreur de communication avec Appointment-Service : " + e.getMessage(), e);
+        } catch (RestClientException | IllegalStateException e) {
+            // IllegalStateException : aucune instance de appointment-service dans Eureka
+            logger.error("Appointment-Service indisponible ({}) : {}", url, e.getMessage());
+            throw new IllegalStateException("Appointment-Service indisponible : " + e.getMessage(), e);
         }
 
         return Optional.empty();

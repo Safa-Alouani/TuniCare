@@ -1,10 +1,14 @@
 package com.tunicare.evaluation_service.service;
 
 import com.tunicare.evaluation_service.client.AppointmentClient;
+import com.tunicare.evaluation_service.client.ProviderClient;
+import com.tunicare.evaluation_service.client.UserClient;
 import com.tunicare.evaluation_service.dto.EvaluationRequest;
 import com.tunicare.evaluation_service.dto.EvaluationResponse;
+import com.tunicare.evaluation_service.dto.EvaluationUpdateRequest;
 import com.tunicare.evaluation_service.messaging.EvaluationEventPublisher;
-import com.tunicare.evaluation_service.messaging.event.EvaluationCreatedEvent;
+import com.tunicare.evaluation_service.messaging.event.AppointmentCompletedEvent;
+import com.tunicare.evaluation_service.messaging.event.EvaluationEvent;
 import com.tunicare.evaluation_service.model.Evaluation;
 import com.tunicare.evaluation_service.repository.EvaluationRepository;
 import org.slf4j.Logger;
@@ -18,7 +22,6 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -28,17 +31,23 @@ public class EvaluationService {
     private static final Logger logger = LoggerFactory.getLogger(EvaluationService.class);
 
     private final EvaluationRepository evaluationRepository;
+    private final UserClient userClient;
+    private final ProviderClient providerClient;
     private final AppointmentClient appointmentClient;
     private final EvaluationEventPublisher evaluationEventPublisher;
 
     // Registre / Cache des eligibilites recues via RabbitMQ
-    private final Map<String, String> eligibleAppointments = new ConcurrentHashMap<>();
+    private final Map<String, AppointmentCompletedEvent> eligibleAppointments = new ConcurrentHashMap<>();
 
     @Autowired
     public EvaluationService(EvaluationRepository evaluationRepository,
+                             UserClient userClient,
+                             ProviderClient providerClient,
                              AppointmentClient appointmentClient,
                              EvaluationEventPublisher evaluationEventPublisher) {
         this.evaluationRepository = evaluationRepository;
+        this.userClient = userClient;
+        this.providerClient = providerClient;
         this.appointmentClient = appointmentClient;
         this.evaluationEventPublisher = evaluationEventPublisher;
     }
@@ -46,80 +55,54 @@ public class EvaluationService {
     /**
      * Enregistre l'eligibilite d'un patient recue depuis RabbitMQ (AppointmentCompletedEvent)
      */
-    public void registerEligibility(String appointmentId, String patientId, String providerId) {
-        eligibleAppointments.put(appointmentId, patientId != null ? patientId : "");
-        logger.info("Eligibilite enregistree en memoire : appointmentId={}, patientId={}, providerId={}",
-                appointmentId, patientId, providerId);
+    public void registerEligibility(AppointmentCompletedEvent event) {
+        eligibleAppointments.put(event.getAppointmentId(), event);
     }
 
     /**
      * Etape 1 a 7 : Ajouter une evaluation
      */
-    public EvaluationResponse createEvaluation(EvaluationRequest request) {
+    public EvaluationResponse createEvaluation(String authorization, EvaluationRequest request) {
         String appointmentId = request.getAppointmentId();
         if (appointmentId == null || appointmentId.trim().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "L'identifiant du rendez-vous est obligatoire.");
         }
 
-        // 1. Verifier le rendez-vous avec Appointment-Service (Fatma)
-        AppointmentClient.AppointmentDto appointment = null;
-        try {
-            Optional<AppointmentClient.AppointmentDto> aptOpt = appointmentClient.getAppointmentById(appointmentId);
-            if (aptOpt.isPresent()) {
-                appointment = aptOpt.get();
-            } else {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND,
-                        "Rendez-vous introuvable auprès de Appointment-Service : " + appointmentId);
-            }
-        } catch (IllegalStateException e) {
-            // Si Appointment-Service est indisponible en developpement local, verifier l'eligibilite RabbitMQ
-            logger.warn("Appointment-Service non joignable ({}), verification de l'eligibilite RabbitMQ.", e.getMessage());
-            if (!eligibleAppointments.containsKey(appointmentId)) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "Appointment-Service inaccessible et aucune eligibilite RabbitMQ prealable trouvee pour : " + appointmentId);
-            }
+        // 1. Verifier l'identite et le role du patient avec User-Service
+        UserClient.UserDto user = userClient.getCurrentUser(authorization);
+        if (!user.isPatient()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul un patient peut ajouter une évaluation.");
+        }
+        String patientId = user.id();
+
+        // 2. Verifier que le rendez-vous est termine et appartient a ce patient
+        AppointmentCompletedEvent appointment = findCompletedAppointment(appointmentId);
+        if (!patientId.equals(appointment.getPatientId())
+                || (!isBlank(request.getPatientId()) && !patientId.equals(request.getPatientId()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Ce patient n'est pas autorisé à évaluer ce rendez-vous.");
+        }
+        String providerId = appointment.getProviderId();
+        if (isBlank(providerId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Le rendez-vous n'a pas de professionnel de santé.");
+        }
+        if (!isBlank(request.getProviderId()) && !providerId.equals(request.getProviderId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Ce professionnel de santé ne correspond pas au rendez-vous.");
         }
 
-        // 2. Verifier que le rendez-vous est termine (COMPLETED)
-        if (appointment != null) {
-            if (!"COMPLETED".equalsIgnoreCase(appointment.getStatus())) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Impossible d'évaluer un rendez-vous non terminé. Statut actuel : " + appointment.getStatus());
-            }
-        }
+        // 3. Verifier l'existence du professionnel avec Provider-Service
+        providerClient.checkProviderExists(providerId);
 
-        // Determiner et verifier patientId et providerId
-        String patientId = request.getPatientId();
-        String providerId = request.getProviderId();
-
-        if (appointment != null) {
-            // 3. Verifier que le patient est autorise a evaluer
-            if (patientId != null && !patientId.trim().isEmpty() && !patientId.equals(appointment.getPatientId())) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                        "Ce patient n'est pas autorisé à évaluer ce rendez-vous.");
-            }
-            if (patientId == null || patientId.trim().isEmpty()) {
-                patientId = appointment.getPatientId();
-            }
-            if (providerId == null || providerId.trim().isEmpty()) {
-                providerId = appointment.getProviderId();
-            }
-        } else {
-            String eligiblePatient = eligibleAppointments.get(appointmentId);
-            if (patientId != null && !eligiblePatient.isEmpty() && !patientId.equals(eligiblePatient)) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                        "Le patient n'est pas autorise pour ce rendez-vous.");
-            }
-            if (patientId == null && !eligiblePatient.isEmpty()) {
-                patientId = eligiblePatient;
-            }
-        }
-
-        // 4. Verifier qu'une evaluation n'existe pas deja pour ce rendez-vous
-        Optional<Evaluation> existingEvaluation = evaluationRepository.findByAppointmentId(appointmentId);
-        if (existingEvaluation.isPresent()) {
+        // 4. Un seul avis par rendez-vous et par professionnel de sante
+        if (evaluationRepository.findByAppointmentId(appointmentId).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Une évaluation existe déjà pour ce rendez-vous (ID: " + appointmentId + ").");
+        }
+        if (evaluationRepository.findByPatientId(patientId).stream()
+                .anyMatch(e -> providerId.equals(e.getProviderId()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Vous avez déjà évalué ce professionnel de santé. Modifiez votre avis existant.");
         }
 
         // 5. Enregistrer l'evaluation dans Firestore
@@ -137,16 +120,57 @@ public class EvaluationService {
         logger.info("Evaluation enregistree avec succes : ID={}", saved.getId());
 
         // 6. Publier EvaluationCreated dans RabbitMQ
-        EvaluationCreatedEvent event = new EvaluationCreatedEvent(
-                saved.getId(),
-                saved.getAppointmentId(),
-                saved.getProviderId(),
-                saved.getRating()
-        );
-        evaluationEventPublisher.publishEvaluationCreated(event);
+        evaluationEventPublisher.publishCreated(toEvent(saved));
 
         // 7. Retourner l'evaluation creee (le controleur retournera HTTP 201)
         return EvaluationResponse.fromEntity(saved);
+    }
+
+    /**
+     * Interroge Appointment-Service ; s'il est indisponible, utilise l'evenement recu par RabbitMQ.
+     */
+    private AppointmentCompletedEvent findCompletedAppointment(String appointmentId) {
+        try {
+            AppointmentClient.AppointmentDto appointment = appointmentClient.getAppointmentById(appointmentId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                            "Rendez-vous introuvable auprès de Appointment-Service : " + appointmentId));
+            if (!"COMPLETED".equalsIgnoreCase(appointment.getStatus())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Impossible d'évaluer un rendez-vous non terminé. Statut actuel : " + appointment.getStatus());
+            }
+            return new AppointmentCompletedEvent(appointmentId, appointment.getPatientId(), appointment.getProviderId());
+        } catch (IllegalStateException e) {
+            logger.warn("{} Verification de l'eligibilite RabbitMQ.", e.getMessage());
+            AppointmentCompletedEvent event = eligibleAppointments.get(appointmentId);
+            if (event == null) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Appointment-Service inaccessible et aucune eligibilite RabbitMQ prealable trouvee pour : " + appointmentId);
+            }
+            return event;
+        }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    /**
+     * Charge une evaluation et verifie que l'utilisateur connecte en est l'auteur
+     */
+    private Evaluation findOwnEvaluation(String authorization, String id) {
+        UserClient.UserDto user = userClient.getCurrentUser(authorization);
+        Evaluation evaluation = evaluationRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Évaluation introuvable avec l'ID : " + id));
+        if (!user.id().equals(evaluation.getPatientId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul l'auteur peut modifier ou supprimer cet avis.");
+        }
+        return evaluation;
+    }
+
+    private EvaluationEvent toEvent(Evaluation evaluation) {
+        Map<String, Object> stats = calculateAverageRating(evaluation.getProviderId());
+        return new EvaluationEvent(evaluation.getId(), evaluation.getAppointmentId(), evaluation.getProviderId(),
+                evaluation.getRating(), (double) stats.get("averageRating"), (int) stats.get("totalReviews"));
     }
 
     /**
@@ -169,34 +193,45 @@ public class EvaluationService {
     }
 
     /**
+     * Afficher les evaluations de l'utilisateur connecte
+     */
+    public List<EvaluationResponse> getEvaluationsByUserId(String authorization, String userId) {
+        if (!userClient.getCurrentUser(authorization).id().equals(userId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez consulter que vos propres avis.");
+        }
+        return evaluationRepository.findByPatientId(userId).stream()
+                .map(EvaluationResponse::fromEntity)
+                .collect(Collectors.toList());
+    }
+
+    /**
      * Modifier une evaluation
      */
-    public EvaluationResponse updateEvaluation(String id, EvaluationRequest request) {
-        Evaluation evaluation = evaluationRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Évaluation introuvable avec l'ID : " + id));
+    public EvaluationResponse updateEvaluation(String authorization, String id, EvaluationUpdateRequest request) {
+        Evaluation evaluation = findOwnEvaluation(authorization, id);
 
-        if (request.getRating() != null) {
-            evaluation.setRating(request.getRating());
+        if (request.rating() != null) {
+            evaluation.setRating(request.rating());
         }
-        if (request.getComment() != null) {
-            evaluation.setComment(request.getComment());
+        if (request.comment() != null) {
+            evaluation.setComment(request.comment());
         }
         evaluation.setUpdatedAt(new Date());
 
         Evaluation updated = evaluationRepository.save(evaluation);
         logger.info("Evaluation modifiee avec succes : ID={}", id);
+        evaluationEventPublisher.publishUpdated(toEvent(updated));
         return EvaluationResponse.fromEntity(updated);
     }
 
     /**
      * Supprimer une evaluation
      */
-    public void deleteEvaluation(String id) {
-        if (!evaluationRepository.existsById(id)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Évaluation introuvable avec l'ID : " + id);
-        }
+    public void deleteEvaluation(String authorization, String id) {
+        Evaluation evaluation = findOwnEvaluation(authorization, id);
         evaluationRepository.deleteById(id);
         logger.info("Evaluation supprimee avec succes : ID={}", id);
+        evaluationEventPublisher.publishDeleted(toEvent(evaluation));
     }
 
     /**
@@ -222,6 +257,7 @@ public class EvaluationService {
         Map<String, Object> response = new HashMap<>();
         response.put("providerId", providerId);
         response.put("averageRating", average);
+        response.put("totalReviews", total);
         response.put("totalEvaluations", total);
         return response;
     }
