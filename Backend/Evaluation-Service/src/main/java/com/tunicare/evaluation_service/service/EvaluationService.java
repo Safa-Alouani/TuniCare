@@ -22,6 +22,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -190,6 +191,20 @@ public class EvaluationService {
         return evaluations.stream()
                 .map(EvaluationResponse::fromEntity)
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Rendez-vous termines de l'utilisateur connecte (recus par RabbitMQ) dont le professionnel n'est pas encore evalue
+     */
+    public List<AppointmentCompletedEvent> getPendingAppointments(String authorization) {
+        String patientId = userClient.getCurrentUser(authorization).id();
+        Set<String> evaluatedProviders = evaluationRepository.findByPatientId(patientId).stream()
+                .map(Evaluation::getProviderId)
+                .collect(Collectors.toSet());
+        return eligibleAppointments.values().stream()
+                .filter(a -> patientId.equals(a.getPatientId()) && !isBlank(a.getProviderId()))
+                .filter(a -> !evaluatedProviders.contains(a.getProviderId()))
+                .toList();
     }
 
     /**

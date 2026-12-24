@@ -1,0 +1,69 @@
+header {
+  background: var(--teal-dark);
+  color: #fff;
+}
+
+.bar,
+main {
+  margin: 0 auto;
+  max-width: 60rem;
+  padding: 0 1.25rem;
+}
+
+.bar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  padding-block: 0.75rem;
+}
+
+.brand {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+a {
+  color: #fff;
+  text-decoration: none;
+}
+
+nav {
+  display: flex;
+  gap: 1.25rem;
+}
+
+nav a {
+  border-bottom: 2px solid transparent;
+  padding: 0.25rem 0;
+}
+
+nav a:hover,
+nav a.active {
+  border-bottom-color: #fff;
+}
+
+.account {
+  align-items: center;
+  display: flex;
+  gap: 1rem;
+  margin-left: auto;
+}
+
+.account button {
+  background: none;
+  border: 1px solid #ffffff99;
+  border-radius: 8px;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 0.25rem 0.75rem;
+}
+
+:focus-visible {
+  outline-color: #fff;
+}
+
+main {
+  padding-block: 2rem 4rem;
+}

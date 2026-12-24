@@ -3,6 +3,7 @@ package com.tunicare.evaluation_service.controller;
 import com.tunicare.evaluation_service.dto.EvaluationRequest;
 import com.tunicare.evaluation_service.dto.EvaluationResponse;
 import com.tunicare.evaluation_service.dto.EvaluationUpdateRequest;
+import com.tunicare.evaluation_service.messaging.event.AppointmentCompletedEvent;
 import com.tunicare.evaluation_service.service.EvaluationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -86,6 +87,17 @@ public class EvaluationController {
     public ResponseEntity<List<EvaluationResponse>> getEvaluationsByProviderId(@PathVariable("id") String providerId) {
         List<EvaluationResponse> responses = evaluationService.getEvaluationsByProviderId(providerId);
         return ResponseEntity.ok(responses);
+    }
+
+    /**
+     * Rendez-vous termines que le patient connecte peut encore evaluer
+     * GET /api/evaluations/pending
+     */
+    @Operation(summary = "Rendez-vous à évaluer", description = "Récupère les rendez-vous terminés de l'utilisateur connecté qui n'ont pas encore d'avis.")
+    @GetMapping("/pending")
+    public ResponseEntity<List<AppointmentCompletedEvent>> getPendingAppointments(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        return ResponseEntity.ok(evaluationService.getPendingAppointments(authorization));
     }
 
     /**

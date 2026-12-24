@@ -120,6 +120,16 @@ class EvaluationServiceTests {
     }
 
     @Test
+    void listsOnlyOwnAppointmentsNotYetEvaluated() {
+        service.registerEligibility(new AppointmentCompletedEvent("a1", "1", "p1"));
+        service.registerEligibility(new AppointmentCompletedEvent("a4", "1", "p4"));
+        service.registerEligibility(new AppointmentCompletedEvent("a5", "2", "p5"));
+        create("a1", 5);
+        assertThat(service.getPendingAppointments(PATIENT))
+                .extracting(AppointmentCompletedEvent::getAppointmentId).containsExactly("a4");
+    }
+
+    @Test
     void onlyAuthorCanUpdateDeleteOrListOwnReviews() {
         String id = create("a1", 5).getId();
         assertStatus(HttpStatus.FORBIDDEN,
