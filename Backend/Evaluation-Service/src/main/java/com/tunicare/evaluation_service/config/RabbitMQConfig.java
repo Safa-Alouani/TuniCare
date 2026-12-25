@@ -45,6 +45,17 @@ public class RabbitMQConfig {
     }
 
     @Bean
+    public Queue evaluationEmailQueue(@Value("${rabbitmq.queue.evaluation-email}") String queueName) {
+        return QueueBuilder.durable(queueName).build();
+    }
+
+    @Bean
+    public Binding evaluationEmailBinding(Queue evaluationEmailQueue, TopicExchange eventExchange,
+                                          @Value("${rabbitmq.routing-key.evaluation-created}") String routingKey) {
+        return BindingBuilder.bind(evaluationEmailQueue).to(eventExchange).with(routingKey);
+    }
+
+    @Bean
     public MessageConverter jsonMessageConverter() {
         return new JacksonJsonMessageConverter();
     }

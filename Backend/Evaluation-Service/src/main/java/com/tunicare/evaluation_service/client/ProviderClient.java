@@ -27,12 +27,26 @@ public class ProviderClient {
         this.providerServiceUrl = providerServiceUrl;
     }
 
+    public record ProviderDto(String displayName, String email) {
+    }
+
     /**
      * Ne fait rien si le prestataire existe. 404 s'il n'existe pas, 503 si Provider-Service est indisponible.
      */
     public void checkProviderExists(String providerId) {
+        get("/api/providers/{id}/summary", String.class, providerId);
+    }
+
+    /**
+     * Nom et email du prestataire. Memes erreurs que checkProviderExists.
+     */
+    public ProviderDto getProvider(String providerId) {
+        return get("/api/providers/{id}", ProviderDto.class, providerId);
+    }
+
+    private <T> T get(String path, Class<T> type, String providerId) {
         try {
-            restTemplate.getForEntity(providerServiceUrl + "/api/providers/{id}/summary", String.class, providerId);
+            return restTemplate.getForObject(providerServiceUrl + path, type, providerId);
         } catch (HttpClientErrorException.NotFound e) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     "Professionnel de santé introuvable : " + providerId, e);
