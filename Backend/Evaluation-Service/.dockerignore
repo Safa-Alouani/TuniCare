@@ -1,0 +1,7 @@
+target/
+.idea/
+.vscode/
+.git/
+# Ne jamais mettre la cle Firebase dans une image
+**/firebase-service-account.json
+**/serviceAccountKey.json

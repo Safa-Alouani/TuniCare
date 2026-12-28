@@ -34,13 +34,9 @@ public class AppointmentEventListener {
             return;
         }
 
-        try {
-            evaluationService.registerEligibility(event);
-            logger.info("Eligibilite enregistree avec succes pour appointmentId={}, patientId={}",
-                    event.getAppointmentId(), event.getPatientId());
-        } catch (Exception e) {
-            logger.error("Erreur lors de l'enregistrement de l'eligibilite pour appointmentId={} : {}",
-                    event.getAppointmentId(), e.getMessage(), e);
-        }
+        // Une erreur (Firestore indisponible) remonte a RabbitMQ, qui represente le message
+        evaluationService.registerEligibility(event);
+        logger.info("Eligibilite enregistree pour appointmentId={}, patientId={}",
+                event.getAppointmentId(), event.getPatientId());
     }
 }

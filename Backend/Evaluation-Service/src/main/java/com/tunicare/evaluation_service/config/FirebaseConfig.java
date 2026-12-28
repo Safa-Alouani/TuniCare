@@ -2,89 +2,61 @@ package com.tunicare.evaluation_service.config;
 
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.firestore.Firestore;
-import com.google.firebase.FirebaseApp;
-import com.google.firebase.FirebaseOptions;
-import com.google.firebase.cloud.FirestoreClient;
-import jakarta.annotation.PostConstruct;
+import com.google.cloud.firestore.FirestoreOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 
-import java.io.File;
-import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
+/**
+ * Connexion a Firestore : emulateur local (Docker) ou projet Firebase dans le cloud.
+ * Sans base accessible, le service refuse de demarrer au lieu de perdre des avis.
+ */
 @Configuration
+@ConditionalOnProperty(name = "firebase.enabled", havingValue = "true", matchIfMissing = true)
 public class FirebaseConfig {
 
     private static final Logger logger = LoggerFactory.getLogger(FirebaseConfig.class);
 
-    @Value("${firebase.project-id:evaluation-b2880}")
-    private String projectId;
-
-    @Value("${firebase.credentials.path:}")
-    private String credentialsPath;
-
-    @PostConstruct
-    public void initializeFirebase() {
-        if (!FirebaseApp.getApps().isEmpty()) {
-            logger.info("FirebaseApp est deja initialise.");
-            return;
+    @Bean(destroyMethod = "close")
+    public Firestore firestore(@Value("${firebase.project-id}") String projectId,
+                               @Value("${firebase.credentials.path:}") String credentialsPath,
+                               @Value("${firebase.emulator-host:}") String emulatorHost) {
+        FirestoreOptions.Builder options = FirestoreOptions.newBuilder().setProjectId(projectId);
+        if (!emulatorHost.isBlank()) {
+            logger.info("Firestore : emulateur {}", emulatorHost);
+            return options.setEmulatorHost(emulatorHost).setCredentials(new FirestoreOptions.EmulatorCredentials())
+                    .build().getService();
         }
-
         try {
-            FirebaseOptions.Builder optionsBuilder = FirebaseOptions.builder()
-                    .setProjectId(projectId);
-
-            InputStream serviceAccount = null;
-
-            if (credentialsPath != null && !credentialsPath.trim().isEmpty()) {
-                File file = new File(credentialsPath);
-                if (file.exists()) {
-                    serviceAccount = new FileInputStream(file);
-                } else {
-                    serviceAccount = getClass().getClassLoader().getResourceAsStream(credentialsPath);
-                }
-            }
-
-            if (serviceAccount == null) {
-                serviceAccount = getClass().getClassLoader().getResourceAsStream("firebase-service-account.json");
-            }
-            if (serviceAccount == null) {
-                serviceAccount = getClass().getClassLoader().getResourceAsStream("serviceAccountKey.json");
-            }
-
-            if (serviceAccount != null) {
-                optionsBuilder.setCredentials(GoogleCredentials.fromStream(serviceAccount));
-                logger.info("Firebase initialise avec le fichier de Service Account.");
-            } else {
-                try {
-                    optionsBuilder.setCredentials(GoogleCredentials.getApplicationDefault());
-                    logger.info("Firebase initialise avec les identifiants Google Application Default.");
-                } catch (Exception e) {
-                    logger.warn("Aucun fichier de credentials Firebase trouve. Fallback sur le projectId : {}", projectId);
-                }
-            }
-
-            FirebaseApp.initializeApp(optionsBuilder.build());
-            logger.info("FirebaseApp initialise avec succes pour le projet : {}", projectId);
-        } catch (Exception e) {
-            logger.error("Erreur lors de l'initialisation de Firebase : {}", e.getMessage(), e);
+            logger.info("Firestore : projet cloud {}", projectId);
+            return options.setCredentials(credentials(credentialsPath)).build().getService();
+        } catch (IOException e) {
+            throw new IllegalStateException("Cle Firebase introuvable ou illisible. Renseigner FIREBASE_CREDENTIALS_PATH, "
+                    + "ou FIRESTORE_EMULATOR_HOST pour utiliser l'emulateur (docker compose).", e);
         }
     }
 
-    @Bean
-    public Firestore firestore() {
-        try {
-            if (FirebaseApp.getApps().isEmpty()) {
-                initializeFirebase();
+    private static GoogleCredentials credentials(String path) throws IOException {
+        if (!path.isBlank()) {
+            try (InputStream key = Files.newInputStream(Path.of(path))) {
+                return GoogleCredentials.fromStream(key);
             }
-            return FirestoreClient.getFirestore();
-        } catch (Exception e) {
-            logger.error("Impossible d'obtenir l'instance Firestore : {}", e.getMessage());
-            return null;
         }
+        for (String name : new String[]{"firebase-service-account.json", "serviceAccountKey.json"}) {
+            try (InputStream key = FirebaseConfig.class.getClassLoader().getResourceAsStream(name)) {
+                if (key != null) {
+                    return GoogleCredentials.fromStream(key);
+                }
+            }
+        }
+        return GoogleCredentials.getApplicationDefault();
     }
 }

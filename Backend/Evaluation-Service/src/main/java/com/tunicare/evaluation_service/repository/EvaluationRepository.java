@@ -207,7 +207,7 @@ public class EvaluationRepository {
      * Attend la reponse de Firestore. Une panne donne une erreur 503 : ne jamais confirmer
      * un enregistrement qui n'a pas eu lieu.
      */
-    private <T> T await(ApiFuture<T> future) {
+    static <T> T await(ApiFuture<T> future) {
         try {
             return future.get(FIRESTORE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
@@ -218,7 +218,7 @@ public class EvaluationRepository {
         }
     }
 
-    private ResponseStatusException unavailable(Exception e) {
+    private static ResponseStatusException unavailable(Exception e) {
         logger.error("Firestore indisponible : {}", e.toString());
         return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Base de données Firestore indisponible.", e);
     }

@@ -2,6 +2,7 @@ package com.tunicare.evaluation_service.dto;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.io.Serializable;
@@ -18,6 +19,7 @@ public class EvaluationRequest implements Serializable {
     @Max(value = 5, message = "La note maximale est 5")
     private Integer rating;
 
+    @Size(max = 1000, message = "Le commentaire ne doit pas dépasser 1000 caractères")
     private String comment;
 
     // Optionnels dans le body (peuvent etre deduits automatiquement de Appointment-Service)

@@ -10,7 +10,9 @@ import com.tunicare.evaluation_service.messaging.EvaluationEventPublisher;
 import com.tunicare.evaluation_service.messaging.event.AppointmentCompletedEvent;
 import com.tunicare.evaluation_service.messaging.event.EvaluationEvent;
 import com.tunicare.evaluation_service.model.Evaluation;
+import com.tunicare.evaluation_service.repository.EligibleAppointmentRepository;
 import com.tunicare.evaluation_service.repository.EvaluationRepository;
+import com.tunicare.evaluation_service.security.CurrentUserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,7 +25,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -32,22 +33,22 @@ public class EvaluationService {
     private static final Logger logger = LoggerFactory.getLogger(EvaluationService.class);
 
     private final EvaluationRepository evaluationRepository;
-    private final UserClient userClient;
+    private final EligibleAppointmentRepository eligibleAppointments;
+    private final CurrentUserService currentUserService;
     private final ProviderClient providerClient;
     private final AppointmentClient appointmentClient;
     private final EvaluationEventPublisher evaluationEventPublisher;
 
-    // Registre / Cache des eligibilites recues via RabbitMQ
-    private final Map<String, AppointmentCompletedEvent> eligibleAppointments = new ConcurrentHashMap<>();
-
     @Autowired
     public EvaluationService(EvaluationRepository evaluationRepository,
-                             UserClient userClient,
+                             EligibleAppointmentRepository eligibleAppointments,
+                             CurrentUserService currentUserService,
                              ProviderClient providerClient,
                              AppointmentClient appointmentClient,
                              EvaluationEventPublisher evaluationEventPublisher) {
         this.evaluationRepository = evaluationRepository;
-        this.userClient = userClient;
+        this.eligibleAppointments = eligibleAppointments;
+        this.currentUserService = currentUserService;
         this.providerClient = providerClient;
         this.appointmentClient = appointmentClient;
         this.evaluationEventPublisher = evaluationEventPublisher;
@@ -57,7 +58,7 @@ public class EvaluationService {
      * Enregistre l'eligibilite d'un patient recue depuis RabbitMQ (AppointmentCompletedEvent)
      */
     public void registerEligibility(AppointmentCompletedEvent event) {
-        eligibleAppointments.put(event.getAppointmentId(), event);
+        eligibleAppointments.save(event);
     }
 
     /**
@@ -69,8 +70,8 @@ public class EvaluationService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "L'identifiant du rendez-vous est obligatoire.");
         }
 
-        // 1. Verifier l'identite et le role du patient avec User-Service
-        UserClient.UserDto user = userClient.getCurrentUser(authorization);
+        // 1. Verifier l'identite et le role du patient a partir de son jeton
+        UserClient.UserDto user = currentUserService.getCurrentUser(authorization);
         if (!user.isPatient()) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul un patient peut ajouter une évaluation.");
         }
@@ -142,12 +143,9 @@ public class EvaluationService {
             return new AppointmentCompletedEvent(appointmentId, appointment.getPatientId(), appointment.getProviderId());
         } catch (IllegalStateException e) {
             logger.warn("{} Verification de l'eligibilite RabbitMQ.", e.getMessage());
-            AppointmentCompletedEvent event = eligibleAppointments.get(appointmentId);
-            if (event == null) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "Appointment-Service inaccessible et aucune eligibilite RabbitMQ prealable trouvee pour : " + appointmentId);
-            }
-            return event;
+            return eligibleAppointments.findById(appointmentId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                            "Appointment-Service indisponible et aucun rendez-vous terminé connu pour : " + appointmentId));
         }
     }
 
@@ -159,7 +157,7 @@ public class EvaluationService {
      * Charge une evaluation et verifie que l'utilisateur connecte en est l'auteur
      */
     private Evaluation findOwnEvaluation(String authorization, String id) {
-        UserClient.UserDto user = userClient.getCurrentUser(authorization);
+        UserClient.UserDto user = currentUserService.getCurrentUser(authorization);
         Evaluation evaluation = evaluationRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Évaluation introuvable avec l'ID : " + id));
         if (!user.id().equals(evaluation.getPatientId())) {
@@ -197,12 +195,12 @@ public class EvaluationService {
      * Rendez-vous termines de l'utilisateur connecte (recus par RabbitMQ) dont le professionnel n'est pas encore evalue
      */
     public List<AppointmentCompletedEvent> getPendingAppointments(String authorization) {
-        String patientId = userClient.getCurrentUser(authorization).id();
+        String patientId = currentUserService.getCurrentUser(authorization).id();
         Set<String> evaluatedProviders = evaluationRepository.findByPatientId(patientId).stream()
                 .map(Evaluation::getProviderId)
                 .collect(Collectors.toSet());
-        return eligibleAppointments.values().stream()
-                .filter(a -> patientId.equals(a.getPatientId()) && !isBlank(a.getProviderId()))
+        return eligibleAppointments.findByPatientId(patientId).stream()
+                .filter(a -> !isBlank(a.getProviderId()))
                 .filter(a -> !evaluatedProviders.contains(a.getProviderId()))
                 .toList();
     }
@@ -211,7 +209,7 @@ public class EvaluationService {
      * Afficher les evaluations de l'utilisateur connecte
      */
     public List<EvaluationResponse> getEvaluationsByUserId(String authorization, String userId) {
-        if (!userClient.getCurrentUser(authorization).id().equals(userId)) {
+        if (!currentUserService.getCurrentUser(authorization).id().equals(userId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez consulter que vos propres avis.");
         }
         return evaluationRepository.findByPatientId(userId).stream()

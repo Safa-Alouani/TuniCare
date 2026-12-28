@@ -1,14 +1,10 @@
 package com.tunicare.evaluation_service.client;
 
+import com.tunicare.evaluation_service.client.feign.AppointmentFeign;
+import feign.FeignException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 
 import java.io.Serializable;
 import java.util.Optional;
@@ -22,14 +18,10 @@ public class AppointmentClient {
 
     private static final Logger logger = LoggerFactory.getLogger(AppointmentClient.class);
 
-    private final RestTemplate restTemplate;
+    private final AppointmentFeign appointmentFeign;
 
-    @Value("${services.appointment.url}")
-    private String appointmentServiceUrl;
-
-    @Autowired
-    public AppointmentClient(RestTemplate restTemplate) {
-        this.restTemplate = restTemplate;
+    public AppointmentClient(AppointmentFeign appointmentFeign) {
+        this.appointmentFeign = appointmentFeign;
     }
 
     /**
@@ -100,24 +92,15 @@ public class AppointmentClient {
      * Recupere un rendez-vous par son ID aupres de Appointment-Service
      */
     public Optional<AppointmentDto> getAppointmentById(String appointmentId) {
-        String url = appointmentServiceUrl + "/api/appointments/" + appointmentId;
-        logger.info("Appel REST vers Appointment-Service : {}", url);
-
         try {
-            ResponseEntity<AppointmentDto> response = restTemplate.getForEntity(url, AppointmentDto.class);
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-                logger.info("Rendez-vous recupere avec succes : {}", response.getBody());
-                return Optional.of(response.getBody());
-            }
-        } catch (HttpClientErrorException.NotFound e) {
+            return Optional.ofNullable(appointmentFeign.getAppointment(appointmentId));
+        } catch (FeignException.NotFound e) {
             logger.warn("Rendez-vous introuvable (404) pour l'id : {}", appointmentId);
             return Optional.empty();
-        } catch (RestClientException | IllegalStateException e) {
-            // IllegalStateException : aucune instance de appointment-service dans Eureka
-            logger.error("Appointment-Service indisponible ({}) : {}", url, e.getMessage());
+        } catch (FeignException e) {
+            // Delai depasse, erreur 5xx ou aucune instance dans Eureka
+            logger.error("Appointment-Service indisponible : {}", e.getMessage());
             throw new IllegalStateException("Appointment-Service indisponible : " + e.getMessage(), e);
         }
-
-        return Optional.empty();
     }
 }

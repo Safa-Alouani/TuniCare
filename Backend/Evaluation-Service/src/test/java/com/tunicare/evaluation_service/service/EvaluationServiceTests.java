@@ -9,7 +9,9 @@ import com.tunicare.evaluation_service.dto.EvaluationUpdateRequest;
 import com.tunicare.evaluation_service.messaging.EvaluationEventPublisher;
 import com.tunicare.evaluation_service.messaging.event.AppointmentCompletedEvent;
 import com.tunicare.evaluation_service.messaging.event.EvaluationEvent;
+import com.tunicare.evaluation_service.repository.EligibleAppointmentRepository;
 import com.tunicare.evaluation_service.repository.EvaluationRepository;
+import com.tunicare.evaluation_service.security.CurrentUserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -41,7 +43,8 @@ class EvaluationServiceTests {
     @BeforeEach
     void setUp() {
         // Sans Firestore, le repository travaille en memoire
-        service = new EvaluationService(new EvaluationRepository(null), userClient, providerClient,
+        service = new EvaluationService(new EvaluationRepository(null),
+                new EligibleAppointmentRepository(null), new CurrentUserService(userClient), providerClient,
                 appointmentClient, publisher);
         when(userClient.getCurrentUser(PATIENT)).thenReturn(new UserClient.UserDto("1", List.of("ROLE_INSURED")));
         when(userClient.getCurrentUser(OTHER_PATIENT)).thenReturn(new UserClient.UserDto("2", List.of("ROLE_INSURED")));
