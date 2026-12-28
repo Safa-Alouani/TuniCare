@@ -29,6 +29,12 @@ public class HealthcareApiGatewayApplication {
 						.path("/api/evaluations/**")
 						.uri("lb://EVALUATION-SERVICE"))
 
+				// Documentation Swagger : http://localhost:9000/evaluation-service/swagger-ui.html
+				.route("evaluation-service-docs", r -> r
+						.path("/evaluation-service/**")
+						.filters(f -> f.preserveHostHeader())
+						.uri("lb://EVALUATION-SERVICE"))
+
 				.route("provider-service", r -> r
 						.path("/api/providers/**")
 						.uri("lb://PROVIDER-SERVICE"))
