@@ -1,0 +1,2 @@
+# Scripts executes dans des conteneurs Linux
+docker/**/*.sh text eol=lf

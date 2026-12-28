@@ -1,0 +1,184 @@
+# docker compose up -d --build --wait
+# Eureka -> bases et RabbitMQ -> microservices -> Gateway (ordre garanti par les healthchecks)
+name: tunicare
+
+x-java-health: &java-health
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 40s
+
+services:
+  eureka-server:
+    build:
+      context: Backend/healthcare-eureka-server/healthcare-eureka-server
+      dockerfile: ../../Evaluation-Service/Dockerfile
+    ports: ["8761:8761"]
+    networks: [tunicare]
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "curl", "-fs", "http://localhost:8761/eureka/apps"]
+
+  # Le realm est recharge depuis le fichier JSON a chaque creation du conteneur
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+    ports: ["8180:8080"]
+    volumes:
+      - ./docker/keycloak/tunicare-realm.json:/opt/keycloak/data/import/tunicare-realm.json:ro
+    networks: [tunicare]
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-tunicare}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-tunicare}
+    ports: ["5672:5672", "15672:15672"]
+    volumes: ["rabbitmq-data:/var/lib/rabbitmq"]
+    networks: [tunicare]
+    healthcheck:
+      # Utilisateur rabbitmq : en root, la sonde creerait un cookie Erlang illisible par le serveur
+      test: ["CMD", "gosu", "rabbitmq", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  # Base propre a Evaluation-Service
+  evaluation-db:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: ["sh", "/start.sh"]
+    environment:
+      FIRESTORE_PROJECT_ID: evaluation-b2880
+    init: true
+    stop_grace_period: 30s
+    volumes:
+      - ./docker/firestore/start.sh:/start.sh:ro
+      - evaluation-data:/data
+    networks: [tunicare]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8200/"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  evaluation-service:
+    build: Backend/Evaluation-Service
+    environment:
+      SPRING_PROFILES_ACTIVE: keycloak
+      EUREKA_URL: http://eureka-server:8761/eureka/
+      KEYCLOAK_ISSUER: http://localhost:8180/realms/tunicare
+      KEYCLOAK_JWKS: http://keycloak:8080/realms/tunicare/protocol/openid-connect/certs
+      FIRESTORE_EMULATOR_HOST: evaluation-db:8200
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-tunicare}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-tunicare}
+      MAIL_HOST: mailpit
+    # Pas de port publie : le service n'est joignable que par la Gateway
+    networks: [tunicare]
+    depends_on:
+      eureka-server: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      evaluation-db: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "curl", "-fs", "http://localhost:8088/actuator/health"]
+
+  provider-db:
+    image: mongo:7
+    volumes: ["provider-data:/data/db"]
+    networks: [tunicare]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  provider-service:
+    build:
+      context: Backend/Provider-Service
+      dockerfile: ../Evaluation-Service/Dockerfile
+    environment:
+      MONGODB_URI: mongodb://provider-db:27017/health_provider_db
+    command: ["--eureka.client.service-url.defaultZone=http://eureka-server:8761/eureka/"]
+    networks: [tunicare]
+    depends_on:
+      eureka-server: {condition: service_healthy}
+      provider-db: {condition: service_healthy}
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "curl", "-fs", "http://localhost:8082/actuator/health"]
+
+  api-gateway:
+    build:
+      context: Backend/healthcare-api-gateway/healthcare-api-gateway
+      dockerfile: ../../Evaluation-Service/Dockerfile
+    command:
+      - --eureka.client.service-url.defaultZone=http://eureka-server:8761/eureka/
+      - --eureka.instance.prefer-ip-address=true
+      # Voir rapidement un service qui demarre ou s'arrete
+      - --eureka.client.registry-fetch-interval-seconds=5
+      - --spring.cloud.loadbalancer.cache.ttl=5s
+    ports: ["9000:9000"]
+    networks: [tunicare]
+    depends_on:
+      evaluation-service: {condition: service_healthy}
+      provider-service: {condition: service_healthy}
+    # Pret quand la Gateway trouve les services dans Eureka
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "curl", "-fs", "--fail-early", "http://localhost:9000/api/evaluations/provider/x/rating", "http://localhost:9000/api/providers"]
+
+  # Boite mail de test : http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports: ["8025:8025"]
+    networks: [tunicare]
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [tunicare]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Tableaux visibles sans connexion, en lecture seule
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+    ports: ["3000:3000"]
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks: [tunicare]
+    depends_on: [prometheus]
+
+networks:
+  tunicare:
+
+volumes:
+  rabbitmq-data:
+  evaluation-data:
+  provider-data:
+  prometheus-data:
+  grafana-data:
